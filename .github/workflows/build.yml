@@ -1,0 +1,47 @@
+
+name: Build PIKO V1.4 Firmware
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Arduino CLI
+        uses: arduino/setup-arduino-cli@v2
+
+      - name: Install ESP32 Core
+        run: |
+          arduino-cli core update-index --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core install esp32:esp32
+
+      - name: Install Libraries
+        run: |
+          arduino-cli lib update-index
+          arduino-cli lib install "Adafruit GFX Library"
+          arduino-cli lib install "Adafruit SSD1306"
+          arduino-cli lib install "Adafruit SH110X"
+          arduino-cli lib install "Adafruit BusIO"
+          arduino-cli lib install "DHT sensor library"
+
+      - name: Build ESP32-C3
+        run: |
+          arduino-cli compile \
+            --fqbn esp32:esp32:esp32c3 \
+            --export-binaries \
+            src
+
+      - name: Upload Firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: PIKO-V1.4-Firmware
+          path: src/*.bin
+          if-no-files-found: error
