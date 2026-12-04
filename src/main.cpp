@@ -1,838 +1,1016 @@
-/*
- * ============================================================
- * PIKO V1.4 - DESKTOP MOCHI ROBOT
- * ESP32-C3 + SH1106 128x64 + TTP223 + DHT11 + OLED 1.3"
- * ============================================================
- * OLED    : SDA : GPIO 8, SCL : GPIO 9
- * TOUCH 0 : GPIO 0 (Kiri)
- * TOUCH 1 : GPIO 1 (Kanan)
- * DHT11   : GPIO 2
- * ============================================================
- */
-
-#include <WiFi.h>
 #include <Wire.h>
 #include <Adafruit_GFX.h>
-#include <Adafruit_SH110X.h>
-#include "time.h"
+#include <Adafruit_SSD1306.h>
+#include <WiFi.h>
+#include <time.h>
 #include <math.h>
-#include "DHT.h"
 
-// ========================= PIN ==============================
+// =====================================
+// WI-FI DAN JAM DIGITAL
+// =====================================
+
+const char* WIFI_SSID = "Opo";
+const char* WIFI_PASSWORD = "123456788";
+
+// WIB = UTC+7
+const long GMT_OFFSET_SEC = 7 * 3600;
+const int DAYLIGHT_OFFSET_SEC = 0;
+
+bool clockMode = false;
+bool wifiStarted = false;
+
+unsigned long lastWiFiCheck = 0;
+unsigned long lastClockDraw = 0;
+
+// =====================================
+// HARDWARE
+// =====================================
+
+#define OLED_SDA 8
+#define OLED_SCL 9
+#define TOUCH_PIN 5
+#define BUZZER_PIN 6
+
 #define SCREEN_WIDTH 128
 #define SCREEN_HEIGHT 64
-#define SDA_PIN 8 
-#define SCL_PIN 9
-#define TOUCH_0_PIN 0
-#define TOUCH_1_PIN 1
-#define DHT_PIN 2
-#define DHT_TYPE DHT11
+#define OLED_ADDR 0x3C
 
-// ========================= WIFI =============================
-const char* WIFI_SSID = "Opo";   
-const char* WIFI_PASSWORD = "123456788"; 
+Adafruit_SSD1306 display(
+  SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, -1
+);
 
-// ========================= OLED & DHT =======================
-Adafruit_SH1106G display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, -1);
-DHT dht(DHT_PIN, DHT_TYPE);
+// =====================================
+// MOOD MOCHI
+// =====================================
 
-// ========================= DHT VARIABLES ====================
-float humidity = 0.0;
-float temperature = 0.0;
-unsigned long lastDHTRead = 0;
-const unsigned long DHT_INTERVAL = 5000; // Pembacaan tiap 5 detik saat di menu INFO
-
-// ========================= STATE ============================
-enum SystemState { STATE_FACE, STATE_INFO, STATE_SLEEP };
-SystemState currentState = STATE_FACE;
-
-enum Mood { MOOD_NORMAL, MOOD_HAPPY, MOOD_PLEASED, MOOD_SLEEPY };
-Mood currentMood = MOOD_NORMAL;
-
-enum FaceDirection { LOOK_CENTER, LOOK_LEFT, LOOK_RIGHT };
-FaceDirection lookDirection = LOOK_CENTER;
-
-// POSISI BASAL MATA (TENGAH)
-const float LEFT_EYE_BASE_X = 24.0;
-const float RIGHT_EYE_BASE_X = 72.0;
-
-// ========================= EYE STRUCT =======================
-struct Eye {
-  float x, y, w, h;
-  float targetX, targetY, targetW, targetH;
-  float pupilX, pupilY, targetPupilX, targetPupilY;
-  float velX, velY, velW, velH, pVelX, pVelY;
-  float k = 0.18, d = 0.65, pk = 0.22, pd = 0.60;
-  bool blinking = false;
-  unsigned long lastBlink = 0, nextBlinkTime = 0;
-
-  void init(float _x, float _y, float _w, float _h) {
-    x = targetX = _x; y = targetY = _y;
-    w = targetW = _w; h = targetH = _h;
-    pupilX = targetPupilX = 0; pupilY = targetPupilY = 0;
-    velX = velY = velW = velH = pVelX = pVelY = 0;
-    nextBlinkTime = millis() + random(1500, 4000);
-  }
-
-  void update() {
-    float ax = (targetX - x) * k, ay = (targetY - y) * k;
-    float aw = (targetW - w) * k, ah = (targetH - h) * k;
-    velX = (velX + ax) * d; velY = (velY + ay) * d;
-    velW = (velW + aw) * d; velH = (velH + ah) * d;
-    x += velX; y += velY; w += velW; h += velH;
-
-    float pax = (targetPupilX - pupilX) * pk;
-    float pay = (targetPupilY - pupilY) * pk;
-    pVelX = (pVelX + pax) * pd; pVelY = (pVelY + pay) * pd;
-    pupilX += pVelX; pupilY += pVelY;
-  }
+enum Mood {
+  NORMAL, MARAH, KAGUM, CINTA, TIDUR, PUSING
 };
 
-Eye leftEye, rightEye;
-
-// ========================= TIMER & TIMEOUT ==================
-const unsigned long FRAME_INTERVAL = 20;
-const unsigned long SLEEP_TIMEOUT = 60000;    // 60 Detik tanpa aktivitas -> Sleep
-const unsigned long PLEASED_DURATION = 2500;  // Durasi ekspresi keenakan
-const unsigned long SWIPE_WINDOW = 1200;      // Jeda batas hitungan elusan
+Mood mood = NORMAL;
+Mood savedMood = NORMAL;
 
 unsigned long lastFrame = 0;
-unsigned long lastInteraction = 0;
-unsigned long reactionStart = 0;
-bool reactionActive = false;
+unsigned long nextBlink = 0;
+unsigned long blinkStart = 0;
+unsigned long nextLook = 0;
+unsigned long dizzyStart = 0;
 
-// ========================= GESTURE DETECTOR =================
-bool previousTouch0 = false, previousTouch1 = false;
-bool touch0State = false, touch1State = false;
-bool bothTouchActive = false;
-unsigned long bothTouchStart = 0;
+bool blinking = false;
+bool dizzyActive = false;
 
-int swipeCount = 0;
-int lastSwipedPin = -1;
-unsigned long lastSwipeTime = 0;
+int lookX = 0;
+int lookY = 0;
 
-// ========================= SLEEP & WAKE STAGES ============================
-enum SleepStage { SLEEP_DROWSY, SLEEP_CLOSING, SLEEPING, WAKE_OPENING, WAKE_AWAKENING };
-SleepStage sleepStage = SLEEP_DROWSY;
-unsigned long sleepStart = 0;
-bool wakingUp = false;
+const unsigned long FRAME_MS = 25;
+const unsigned long DEBOUNCE_MS = 45;
+const unsigned long TAP_WINDOW_MS = 450;
+const unsigned long CLOCK_HOLD_MS = 8000;
 
-// STRUCT UNTUK ANIMASI FLOATING Zzz
-struct FloatingZ {
-  float offset;
+// =====================================
+// SENSOR SENTUH
+// =====================================
+
+int lastTouch = LOW;
+int touchReading = LOW;
+
+unsigned long debounceStart = 0;
+unsigned long pressStart = 0;
+unsigned long lastTapTime = 0;
+
+bool pressActive = false;
+bool holdTriggered = false;
+
+int tapCount = 0;
+
+// =====================================
+// SUARA
+// =====================================
+
+struct ToneStep {
+  int frequency;
+  unsigned long duration;
 };
-FloatingZ zList[3] = { {0.0}, {0.33}, {0.66} };
 
-// ========================= WIFI/TIME ========================
-bool wifiConnected = false;
-bool timeSynced = false;
+ToneStep normalSound[] = {
+  {480,75}, {620,90}, {760,110},
+  {0,45}, {850,160}
+};
 
-// ========================= PROTOTYPES =======================
-void setupDisplay();
-void setupEyes();
-void showBootScreen();
-void setupWiFi();
-void showGreeting();
-void readTouch();
-void processSwipeGesture(int pin);
-void processSingleTouch(int pin);
-void readDHTData();
-void updateFaceBehavior();
-void updateEyePhysics();
-void updateBlink();
-void drawCenteredText(const char* text, int y, int textSize);
-void drawFace();
-void drawNormalEye(Eye& e, bool isLeft);
-void drawMouth();
-void drawHeart(int16_t x, int16_t y, int size);
-void drawInfoPage();
-void drawTime();
-void drawFloatingZzz();
-void setLook(FaceDirection direction);
-void setMood(Mood mood);
-void enterSleep();
-void updateSleep();
-void drawSleep();
-void wakeFromSleep();
-void resetInteractionTimer();
+ToneStep angrySound[] = {
+  {260,130}, {0,35}, {220,160},
+  {0,35}, {190,220}
+};
 
-// ============================================================
-// SETUP
-// ============================================================
-void setup() {
-  Serial.begin(115200);
-  delay(200);
-  randomSeed(micros());
+ToneStep amazedSound[] = {
+  {420,80}, {620,80}, {900,100}, {1250,220}
+};
 
-  pinMode(TOUCH_0_PIN, INPUT);
-  pinMode(TOUCH_1_PIN, INPUT);
+ToneStep loveSound[] = {
+  {520,120}, {660,160}, {780,200},
+  {700,140}, {880,260}
+};
 
-  dht.begin();
+ToneStep sleepSound[] = {
+  {650,180}, {0,100}, {560,220},
+  {0,130}, {440,280}
+};
 
-  setupDisplay();
-  setupEyes();
+ToneStep dizzySound[] = {
+  {850,70}, {540,70}, {1000,60},
+  {430,100}, {920,70}, {620,60}, {380,180}
+};
 
-  currentState = STATE_FACE;
-  setMood(MOOD_NORMAL);
-  setLook(LOOK_CENTER);
-  resetInteractionTimer();
+ToneStep jumpSound[] = {
+  {700,70}, {1000,90}
+};
 
-  showBootScreen();
-  setupWiFi();
-  showGreeting();
+ToneStep crashSound[] = {
+  {300,120}, {220,180}, {150,250}
+};
 
-  Serial.println("PIKO V1.4 - READY");
+ToneStep pointSound[] = {
+  {880,60}, {1100,80}
+};
+
+ToneStep *currentSound = nullptr;
+int soundLength = 0;
+int soundIndex = 0;
+
+bool soundPlaying = false;
+unsigned long soundStepStart = 0;
+
+// =====================================
+// GAME DINO
+// =====================================
+
+bool gameActive = false;
+bool gameOver = false;
+bool dinoJumping = false;
+
+int dinoX = 18;
+int dinoY = 43;
+int dinoVelocity = 0;
+
+int cactusX = 128;
+int cactusWidth = 8;
+
+unsigned long lastGameUpdate = 0;
+
+int gameScore = 0;
+int gameSpeed = 3;
+int groundOffset = 0;
+
+const int GROUND_Y = 55;
+const int DINO_GROUND_Y = 43;
+const int DINO_WIDTH = 13;
+const int DINO_HEIGHT = 12;
+
+// =====================================
+// FUNGSI MOOD
+// =====================================
+
+bool fixedEyes() {
+  return mood == KAGUM ||
+         mood == CINTA ||
+         mood == PUSING;
 }
 
-// ============================================================
-// MAIN LOOP
-// ============================================================
-void loop() {
-  unsigned long now = millis();
-  if (now - lastFrame < FRAME_INTERVAL) return;
-  lastFrame = now;
+void scheduleBlink() {
+  nextBlink = millis() + random(1800, 4200);
+}
 
-  readTouch();
+void setMood(Mood newMood) {
+  bool wasFixed = fixedEyes();
+  mood = newMood;
 
-  switch (currentState) {
-    case STATE_FACE:
-      updateFaceBehavior();
-      updateBlink();
-      updateEyePhysics();
-      drawFace();
-      break;
-
-    case STATE_INFO:
-      if (now - lastDHTRead >= DHT_INTERVAL) {
-        readDHTData();
-      }
-      updateEyePhysics();
-      drawInfoPage();
-      break;
-
-    case STATE_SLEEP:
-      updateSleep();
-      drawSleep();
-      break;
+  if (wasFixed && !fixedEyes()) {
+    blinking = false;
+    scheduleBlink();
   }
 }
 
-// ============================================================
-// DHT22 READING
-// ============================================================
-void readDHTData() {
-  float h = dht.readHumidity();
-  float t = dht.readTemperature();
+// =====================================
+// SISTEM SUARA
+// =====================================
 
-  if (!isnan(h) && !isnan(t)) {
-    humidity = h;
-    temperature = t;
-    Serial.printf("DHT11 Success -> Temp: %.1fC, Hum: %.1f%%\n", temperature, humidity);
+void playCurrentTone() {
+  if (currentSound == nullptr) return;
+
+  if (currentSound[soundIndex].frequency > 0) {
+    tone(
+      BUZZER_PIN,
+      currentSound[soundIndex].frequency
+    );
   } else {
-    Serial.println("Failed to read from DHT sensor!");
+    noTone(BUZZER_PIN);
   }
-  lastDHTRead = millis();
 }
 
-// ============================================================
-// TOUCH & GESTURE LOGIC
-// ============================================================
-void readTouch() {
-  bool t0 = digitalRead(TOUCH_0_PIN);
-  bool t1 = digitalRead(TOUCH_1_PIN);
+void startSound(ToneStep *sequence, int length) {
+  noTone(BUZZER_PIN);
 
-  bool rising0 = t0 && !previousTouch0;
-  bool rising1 = t1 && !previousTouch1;
+  currentSound = sequence;
+  soundLength = length;
+  soundIndex = 0;
+  soundPlaying = true;
+  soundStepStart = millis();
 
-  touch0State = t0;
-  touch1State = t1;
-
-  // 1. STATE SLEEP: Sentuh apa saja untuk bangun
-  if (currentState == STATE_SLEEP) {
-    if (rising0 || rising1 || t0 || t1) {
-      wakeFromSleep();
-      previousTouch0 = t0;
-      previousTouch1 = t1;
-    }
-    return;
-  }
-
-  // 2. KEDUA TOUCH DITEKAN (Masuk ke Menu INFO)
-  if (t0 && t1) {
-    if (!bothTouchActive) {
-      bothTouchActive = true;
-      bothTouchStart = millis();
-    }
-
-    if (millis() - bothTouchStart > 700 && currentState == STATE_FACE) {
-      currentState = STATE_INFO;
-      reactionActive = false;
-      swipeCount = 0;
-      readDHTData(); // Baca DHT saat masuk menu INFO
-      Serial.println("ENTER INFO MODE");
-    }
-  } else {
-    bothTouchActive = false;
-  }
-
-  // 3. STATE INFO: Sentuhan keluar kembali ke Wajah
-  if (currentState == STATE_INFO) {
-    if (rising0 || rising1) {
-      currentState = STATE_FACE;
-      setMood(MOOD_NORMAL);
-      setLook(LOOK_CENTER);
-      resetInteractionTimer();
-      Serial.println("BACK TO FACE MODE");
-    }
-    previousTouch0 = t0;
-    previousTouch1 = t1;
-    return;
-  }
-
-  // 4. STATE FACE: Proses Gesture Single / Swipe Elusan (Hanya jika tidak menekan keduanya)
-  if (!(t0 && t1)) {
-    if (rising0) processSwipeGesture(0);
-    if (rising1) processSwipeGesture(1);
-  }
-
-  previousTouch0 = t0;
-  previousTouch1 = t1;
+  playCurrentTone();
 }
 
-void processSwipeGesture(int pin) {
+void startMoodSound(Mood selectedMood) {
+  switch (selectedMood) {
+    case NORMAL:
+      startSound(normalSound,
+        sizeof(normalSound) / sizeof(normalSound[0]));
+      break;
+
+    case MARAH:
+      startSound(angrySound,
+        sizeof(angrySound) / sizeof(angrySound[0]));
+      break;
+
+    case KAGUM:
+      startSound(amazedSound,
+        sizeof(amazedSound) / sizeof(amazedSound[0]));
+      break;
+
+    case CINTA:
+      startSound(loveSound,
+        sizeof(loveSound) / sizeof(loveSound[0]));
+      break;
+
+    case TIDUR:
+      startSound(sleepSound,
+        sizeof(sleepSound) / sizeof(sleepSound[0]));
+      break;
+
+    case PUSING:
+      startSound(dizzySound,
+        sizeof(dizzySound) / sizeof(dizzySound[0]));
+      break;
+  }
+}
+
+void updateSound() {
+  if (!soundPlaying || currentSound == nullptr) return;
+
   unsigned long now = millis();
 
-  if (now - lastSwipeTime > SWIPE_WINDOW) {
-    swipeCount = 0;
-    lastSwipedPin = -1;
-  }
+  if (now - soundStepStart >=
+      currentSound[soundIndex].duration) {
 
-  if (lastSwipedPin != pin) {
-    swipeCount++;
-    lastSwipedPin = pin;
-    lastSwipeTime = now;
+    soundIndex++;
+    soundStepStart = now;
 
-    if (swipeCount >= 3) {
-      Serial.println("ELUSAN DETECTED -> KEENAKAN!");
-      setMood(MOOD_PLEASED);
-      setLook(LOOK_CENTER);
-      reactionActive = true;
-      reactionStart = now;
-      swipeCount = 0;
-      lastSwipedPin = -1;
+    if (soundIndex >= soundLength) {
+      noTone(BUZZER_PIN);
+      soundPlaying = false;
+      currentSound = nullptr;
+      return;
     }
-  }
 
-  resetInteractionTimer();
-}
-
-void processSingleTouch(int pin) {
-  if (reactionActive) return;
-
-  if (pin == 0) {
-    Serial.println("Touch Kiri -> Nengok Kiri");
-    setLook(LOOK_LEFT);
-  } else if (pin == 1) {
-    Serial.println("Touch Kanan -> Nengok Kanan");
-    setLook(LOOK_RIGHT);
+    playCurrentTone();
   }
 }
 
-// ============================================================
-// FACE BEHAVIOR
-// ============================================================
-void updateFaceBehavior() {
-  unsigned long now = millis();
+// =====================================
+// WI-FI DAN NTP
+// =====================================
 
-  // Eksekusi lirikan single touch jika sentuhan berhenti sebelum 3x swipe
-  if (swipeCount > 0 && swipeCount < 3 && (now - lastSwipeTime > 300)) {
-    processSingleTouch(lastSwipedPin);
-    swipeCount = 0;
-  }
+void startWiFiClock() {
+  if (wifiStarted) return;
 
-  // Selesai durasi kenikmatan
-  if (reactionActive && (now - reactionStart > PLEASED_DURATION)) {
-    reactionActive = false;
-    setMood(MOOD_NORMAL);
-    setLook(LOOK_CENTER);
-  }
+  wifiStarted = true;
 
-  // Auto Reset lirikan mata ke tengah setelah 1 detik
-  if (!reactionActive && lookDirection != LOOK_CENTER) {
-    static unsigned long lookStart = 0;
-    if (lookStart == 0) lookStart = now;
-
-    if (now - lookStart > 1000) {
-      setLook(LOOK_CENTER);
-      lookStart = 0;
-    }
-  }
-
-  // Sleep timeout
-  if (now - lastInteraction > SLEEP_TIMEOUT) {
-    enterSleep();
-  }
-}
-
-// ============================================================
-// EYES CONTROL & MOOD
-// ============================================================
-void setupEyes() {
-  leftEye.init(LEFT_EYE_BASE_X, 16, 32, 32);
-  rightEye.init(RIGHT_EYE_BASE_X, 16, 32, 32);
-}
-
-void setLook(FaceDirection direction) {
-  lookDirection = direction;
-  float pupilTarget = 0;
-  float eyeShift = 0;
-
-  if (direction == LOOK_LEFT) {
-    pupilTarget = -10;
-    eyeShift = -16;
-  } 
-  else if (direction == LOOK_RIGHT) {
-    pupilTarget = 10;
-    eyeShift = 16;
-  }
-
-  leftEye.targetPupilX = pupilTarget;
-  rightEye.targetPupilX = pupilTarget;
-
-  leftEye.targetX = LEFT_EYE_BASE_X + eyeShift;
-  rightEye.targetX = RIGHT_EYE_BASE_X + eyeShift;
-}
-
-void setMood(Mood mood) {
-  currentMood = mood;
-
-  switch (mood) {
-    case MOOD_NORMAL:
-      leftEye.targetW = rightEye.targetW = 32;
-      leftEye.targetH = rightEye.targetH = 32;
-      leftEye.targetPupilY = rightEye.targetPupilY = 0;
-      break;
-
-    case MOOD_HAPPY:
-      leftEye.targetW = rightEye.targetW = 32;
-      leftEye.targetH = rightEye.targetH = 28;
-      break;
-
-    case MOOD_PLEASED:
-      leftEye.targetW = rightEye.targetW = 34;
-      leftEye.targetH = rightEye.targetH = 14;
-      leftEye.targetPupilY = rightEye.targetPupilY = -2;
-      break;
-
-    case MOOD_SLEEPY:
-      leftEye.targetW = rightEye.targetW = 32;
-      leftEye.targetH = rightEye.targetH = 15;
-      break;
-
-    default:
-      break;
-  }
-}
-
-void updateEyePhysics() {
-  leftEye.update();
-  rightEye.update();
-}
-
-void updateBlink() {
-  unsigned long now = millis();
-
-  if (currentMood == MOOD_PLEASED) return;
-
-  if (!leftEye.blinking && now > leftEye.nextBlinkTime) {
-    leftEye.blinking = rightEye.blinking = true;
-    leftEye.lastBlink = now;
-    leftEye.nextBlinkTime = now + random(2000, 5000);
-  }
-
-  if (leftEye.blinking) {
-    leftEye.targetH = rightEye.targetH = 8;
-
-    if (now - leftEye.lastBlink > 90) {
-      leftEye.blinking = rightEye.blinking = false;
-      setMood(currentMood);
-    }
-  }
-}
-
-// ============================================================
-// OLED & DISPLAY SCREENS
-// ============================================================
-void setupDisplay() {
-  Wire.begin(SDA_PIN, SCL_PIN);
-  delay(100);
-
-  if (!display.begin(0x3C, true)) {
-    while (1) delay(1000);
-  }
-
-  display.clearDisplay();
-  display.setTextColor(SH110X_WHITE);
-  display.display();
-}
-
-void showBootScreen() {
-  display.clearDisplay();
-  
-//  drawCenteredText("PIKO", 7, 2);
-//  drawCenteredText("Starting up...", 38, 1);
-
-  display.display();
-//  delay(700);
-}
-
-void setupWiFi() {
   WiFi.mode(WIFI_STA);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
 
-  unsigned long start = millis();
-  int dots = 0;
+  // Pengaturan waktu Indonesia Barat
+  configTime(
+    GMT_OFFSET_SEC,
+    DAYLIGHT_OFFSET_SEC,
+    "pool.ntp.org",
+    "time.google.com"
+  );
+}
 
-  Serial.println("Connecting WiFi...");
+void checkWiFi() {
+  unsigned long now = millis();
 
-  while (WiFi.status() != WL_CONNECTED && millis() - start < 5000) {
-    display.clearDisplay();
-    
-    drawCenteredText("PIKO V1.4", 7, 1);
-    drawCenteredText("Connecting WiFi", 26, 1);
+  if (now - lastWiFiCheck < 10000) return;
+  lastWiFiCheck = now;
 
-    // Animasi titik-titik (Size 1)
-    char dotBuf[5] = "";
-    for (int i = 0; i < dots; i++) strcat(dotBuf, ".");
-    drawCenteredText(dotBuf, 44, 1);
-
-    display.display();
-    dots = (dots + 1) % 4;
-    delay(250);
+  if (WiFi.status() != WL_CONNECTED) {
+    WiFi.disconnect();
+    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
   }
+}
 
+void enterClockMode() {
+  clockMode = true;
+  gameActive = false;
+  gameOver = false;
+  dinoJumping = false;
+
+  tapCount = 0;
+  pressActive = false;
+  holdTriggered = true;
+
+  noTone(BUZZER_PIN);
+  soundPlaying = false;
+  currentSound = nullptr;
+
+  startWiFiClock();
+}
+
+void exitClockMode() {
+  clockMode = false;
+  gameActive = false;
+  gameOver = false;
+
+  tapCount = 0;
+  pressActive = false;
+
+  noTone(BUZZER_PIN);
+  soundPlaying = false;
+  currentSound = nullptr;
+
+  scheduleBlink();
+}
+
+// =====================================
+// GAMBAR JAM DIGITAL
+// =====================================
+
+void drawDigitalClock() {
+  display.clearDisplay();
+  display.setTextColor(SSD1306_WHITE);
+
+  // Judul
+  display.setTextSize(1);
+  display.setCursor(0, 0);
+  display.print("MOCHI CLOCK");
+
+  display.setCursor(91, 0);
   if (WiFi.status() == WL_CONNECTED) {
-    wifiConnected = true;
-    Serial.println("WiFi connected!");
-
-    display.clearDisplay();
-    drawCenteredText("PIKO V1.4", 7, 1);
-    drawCenteredText("WiFi Connected", 26, 1);
-    drawCenteredText("Online :)", 44, 1);
-    display.display();
-    delay(700);
-
-    configTime(7 * 3600, 0, "pool.ntp.org", "time.nist.gov");
-
-    struct tm timeinfo;
-    unsigned long ntpStart = millis();
-
-    while (!getLocalTime(&timeinfo) && millis() - ntpStart < 3000) {
-      delay(100);
-    }
-
-    if (getLocalTime(&timeinfo)) {
-      timeSynced = true;
-      Serial.println("Time synchronized!");
-    }
+    display.print("WiFi OK");
   } else {
-    wifiConnected = false;
-    Serial.println("WiFi Timeout - Offline mode");
+    display.print("Offline");
+  }
 
-    display.clearDisplay();
-    drawCenteredText("PIKO V1.4", 7, 1);
-    drawCenteredText("Offline Mode", 31, 1);
-    //drawCenteredText("No problem :)", 45, 1);
-    display.display();
-    delay(700);
+  display.drawFastHLine(0, 11, 128, SSD1306_WHITE);
+
+  struct tm timeInfo;
+
+  if (getLocalTime(&timeInfo, 20)) {
+    // Jam dan menit besar
+    char timeString[9];
+
+    strftime(
+      timeString,
+      sizeof(timeString),
+      "%H:%M:%S",
+      &timeInfo
+    );
+
+    display.setTextSize(2);
+    display.setCursor(15, 20);
+    display.print(timeString);
+
+    // Tanggal
+    char dateString[24];
+
+    strftime(
+      dateString,
+      sizeof(dateString),
+      "%d/%m/%Y",
+      &timeInfo
+    );
+
+    display.setTextSize(1);
+    display.setCursor(31, 44);
+    display.print(dateString);
+
+    display.setCursor(43, 55);
+    display.print("WIB  UTC+7");
+  } else {
+    display.setTextSize(1);
+    display.setCursor(8, 23);
+    display.print("Menunggu waktu NTP...");
+
+    display.setCursor(8, 38);
+    if (WiFi.status() == WL_CONNECTED) {
+      display.print("WiFi tersambung");
+    } else {
+      display.print("Periksa WiFi");
+    }
+  }
+
+  display.display();
+}
+
+// =====================================
+// GAME DINO
+// =====================================
+
+void startDinoGame() {
+  gameActive = true;
+  gameOver = false;
+  dinoJumping = false;
+
+  dinoX = 18;
+  dinoY = DINO_GROUND_Y;
+  dinoVelocity = 0;
+
+  cactusX = 128;
+  gameScore = 0;
+  gameSpeed = 3;
+  groundOffset = 0;
+
+  tapCount = 0;
+  pressActive = false;
+
+  lastGameUpdate = millis();
+
+  noTone(BUZZER_PIN);
+  soundPlaying = false;
+  currentSound = nullptr;
+
+  startSound(
+    jumpSound,
+    sizeof(jumpSound) / sizeof(jumpSound[0])
+  );
+}
+
+void dinoJump() {
+  if (!gameActive || gameOver) return;
+
+  if (!dinoJumping) {
+    dinoJumping = true;
+    dinoVelocity = -8;
+
+    startSound(
+      jumpSound,
+      sizeof(jumpSound) / sizeof(jumpSound[0])
+    );
   }
 }
 
-void showGreeting() {
-  display.clearDisplay();
+void endDinoGame() {
+  gameOver = true;
+  dinoJumping = false;
 
-  drawCenteredText("SALAM KENAL!", 7, 1);
-  drawCenteredText("AKU PIKO", 30, 2);
-  //drawCenteredText("Senang bertemu Kamu!", 48, 1);
-
-  display.display();
-  delay(1800);
+  startSound(
+    crashSound,
+    sizeof(crashSound) / sizeof(crashSound[0])
+  );
 }
 
-// ============================================================
-// HELPER FUNCTION: AUTO CENTER TEXT
-// ============================================================
-void drawCenteredText(const char* text, int y, int textSize) {
-  int16_t x1, y1;
-  uint16_t w, h;
+void updateDinoGame() {
+  if (!gameActive || gameOver) return;
 
-  display.setTextSize(textSize);
-  display.getTextBounds(text, 0, 0, &x1, &y1, &w, &h);
-  
-  int x = (SCREEN_WIDTH - w) / 2;
-  display.setCursor(x, y);
-  display.print(text);
+  unsigned long now = millis();
+
+  if (now - lastGameUpdate < 35) return;
+  lastGameUpdate = now;
+
+  // Lompatan dan gravitasi
+  if (dinoJumping) {
+    dinoY += dinoVelocity;
+    dinoVelocity += 1;
+
+    if (dinoY >= DINO_GROUND_Y) {
+      dinoY = DINO_GROUND_Y;
+      dinoVelocity = 0;
+      dinoJumping = false;
+    }
+  }
+
+  cactusX -= gameSpeed;
+  groundOffset = (groundOffset + gameSpeed) % 8;
+
+  // Skor saat melewati kaktus
+  if (cactusX + cactusWidth < dinoX &&
+      cactusX + cactusWidth >= dinoX - gameSpeed) {
+
+    gameScore++;
+
+    if (gameScore % 5 == 0 && gameSpeed < 7) {
+      gameSpeed++;
+    }
+
+    startSound(
+      pointSound,
+      sizeof(pointSound) / sizeof(pointSound[0])
+    );
+  }
+
+  if (cactusX < -cactusWidth) {
+    cactusX = 128 + random(0, 25);
+  }
+
+  bool overlapX =
+    dinoX + DINO_WIDTH - 2 > cactusX &&
+    dinoX + 3 < cactusX + cactusWidth;
+
+  bool overlapY =
+    dinoY + DINO_HEIGHT > GROUND_Y - 13;
+
+  if (overlapX && overlapY) {
+    endDinoGame();
+  }
 }
 
-// ============================================================
-// DRAWING FACE & ELEMENTS
-// ============================================================
-void drawFace() {
-  display.clearDisplay();
-  drawNormalEye(leftEye, true);
-  drawNormalEye(rightEye, false);
-  drawMouth();
-  display.display();
+// =====================================
+// KONTROL KETUKAN
+// =====================================
+
+void handleTap(int count) {
+  if (clockMode || gameActive) return;
+
+  if (count == 1) {
+    if (!fixedEyes()) {
+      blinking = true;
+      blinkStart = millis();
+    }
+
+    startMoodSound(mood);
+  }
+  else if (count == 2) {
+    switch (mood) {
+      case NORMAL:
+      case PUSING:
+        setMood(MARAH);
+        break;
+
+      case MARAH:
+        setMood(KAGUM);
+        break;
+
+      case KAGUM:
+        setMood(CINTA);
+        break;
+
+      case CINTA:
+        setMood(TIDUR);
+        break;
+
+      case TIDUR:
+        setMood(NORMAL);
+        break;
+    }
+
+    dizzyActive = false;
+    startMoodSound(mood);
+  }
+  else if (count == 3) {
+    dizzyActive = false;
+    startDinoGame();
+  }
+  else if (count >= 4 && !dizzyActive) {
+    savedMood = mood;
+    setMood(PUSING);
+
+    dizzyActive = true;
+    dizzyStart = millis();
+
+    startMoodSound(PUSING);
+  }
 }
 
-void drawNormalEye(Eye& e, bool isLeft) {
-  int iw = max(2, (int)e.w);
-  int ih = max(2, (int)e.h);
+// =====================================
+// SENSOR SENTUH
+// Tahan 8 detik: masuk jam
+// Jam: 3 ketukan untuk kembali ke Mochi
+// =====================================
 
-  int ix = (int)e.x;
-  int iy = (int)(e.y + (32 - ih) / 2.0);
+void updateTouch() {
+  unsigned long now = millis();
+  int reading = digitalRead(TOUCH_PIN);
 
-  // FX KEENAKAN
-  if (currentMood == MOOD_PLEASED) {
-    float pulse = sin(millis() / 120.0) * 1.5;
-    int hPleased = max(4, (int)(ih + pulse));
+  // Debounce
+  if (reading != touchReading) {
+    touchReading = reading;
+    debounceStart = now;
+  }
 
-    display.fillRoundRect(ix, iy + 4, iw, hPleased, 5, SH110X_WHITE);
-    display.fillRoundRect(ix + 3, iy + 8, iw - 6, hPleased, 4, SH110X_BLACK);
+  if (now - debounceStart < DEBOUNCE_MS) {
+    return;
+  }
 
-    if (!isLeft) {
-      float heartPulse = (sin(millis() / 150.0) + 1.0) / 2.0; 
-      int heartSize = 4 + (int)(heartPulse * 3);
-      drawHeart(ix + iw + 5, iy - 2, heartSize);
+  // Sensor baru ditekan
+  if (reading == HIGH && lastTouch == LOW) {
+    lastTouch = HIGH;
+
+    pressActive = true;
+    pressStart = now;
+    holdTriggered = false;
+
+    // Dino langsung lompat saat sentuhan
+    if (gameActive && !gameOver) {
+      dinoJump();
+    }
+  }
+
+  // Jika masih ditahan selama 8 detik
+  if (reading == HIGH &&
+      pressActive &&
+      !holdTriggered &&
+      now - pressStart >= CLOCK_HOLD_MS) {
+
+    holdTriggered = true;
+    enterClockMode();
+    return;
+  }
+
+  // Sensor dilepas
+  if (reading == LOW && lastTouch == HIGH) {
+    lastTouch = LOW;
+
+    if (pressActive) {
+      unsigned long heldTime = now - pressStart;
+      pressActive = false;
+
+      // Tahanan yang memicu mode jam bukan ketukan
+      if (holdTriggered || heldTime >= CLOCK_HOLD_MS) {
+        holdTriggered = false;
+        return;
+      }
+
+      // Jam digital: hitung ketukan pendek
+      if (clockMode) {
+        tapCount++;
+        lastTapTime = now;
+      }
+      // Game Over: sentuhan pendek mengulang game
+      else if (gameActive && gameOver) {
+        startDinoGame();
+        return;
+      }
+      // Wajah Mochi: hitung ketukan biasa
+      else if (!gameActive) {
+        tapCount++;
+        lastTapTime = now;
+      }
+    }
+  }
+
+  // Mode jam: 3 ketukan untuk kembali ke Mochi
+  if (clockMode &&
+      tapCount > 0 &&
+      now - lastTapTime >= TAP_WINDOW_MS) {
+
+    int count = tapCount;
+    tapCount = 0;
+
+    if (count >= 3) {
+      exitClockMode();
     }
     return;
   }
 
-  // BENTUK MATA
-  int r = min(8, ih / 3);
-  display.fillRoundRect(ix, iy, iw, ih, r, SH110X_WHITE);
+  // Mode wajah Mochi
+  if (!clockMode &&
+      !gameActive &&
+      tapCount > 0 &&
+      now - lastTapTime >= TAP_WINDOW_MS) {
 
-  if (ih > 6) {
-    int pupilW = 11;
-    int pupilH = min(18, ih - 4);
-    int px = ix + iw / 2 - pupilW / 2 + (int)e.pupilX;
-    int py = iy + ih / 2 - pupilH / 2 + (int)e.pupilY;
+    int count = tapCount;
+    tapCount = 0;
 
-    px = constrain(px, ix + 2, ix + iw - pupilW - 2);
-    py = constrain(py, iy + 2, iy + ih - pupilH - 2);
-
-    if (pupilH > 2) {
-      display.fillRoundRect(px, py, pupilW, pupilH, min(4, pupilH / 2), SH110X_BLACK);
-    }
-    
-    if (ih > 14 && pupilH > 8) {
-      display.fillCircle(px + 3, py + 4, 2, SH110X_WHITE);
-    }
+    handleTap(count);
   }
 }
 
-void drawMouth() {
-  int y = 52;
+// =====================================
+// GAMBAR WAJAH MOCHI
+// =====================================
 
-  float eyeCenterX = (leftEye.x + (leftEye.w / 2.0) + rightEye.x + (rightEye.w / 2.0)) / 2.0;
-  int cx = (int)eyeCenterX;
-
-  if (currentMood == MOOD_PLEASED) {
-    display.drawCircle(cx - 3, y - 1, 3, SH110X_WHITE);
-    display.drawCircle(cx + 3, y - 1, 3, SH110X_WHITE);
-    display.fillRect(cx - 7, y - 4, 15, 3, SH110X_BLACK);
-  } 
-  else if (lookDirection != LOOK_CENTER) {
-    display.fillCircle(cx, y + 1, 3, SH110X_WHITE);
-    display.fillCircle(cx, y + 1, 2, SH110X_BLACK); // Lubang di tengah mulut
-  } 
-  else {
-    // Ekspresi Biasa (Garis Datar)
-    display.drawLine(cx - 5, y, cx + 5, y, SH110X_WHITE);
-  }
-}
-
-void drawHeart(int16_t x, int16_t y, int size) {
-  if (size < 2) return;
-  int r = size / 2;
-  display.fillCircle(x - r + 1, y - r / 2, r, SH110X_WHITE);
-  display.fillCircle(x + r - 1, y - r / 2, r, SH110X_WHITE);
-  display.fillTriangle(x - size + 1, y - r / 2 + 1, 
-                       x + size - 1, y - r / 2 + 1, 
-                       x, y + size, SH110X_WHITE);
-}
-
-// ============================================================
-// INFO PAGE & TIME
-// ============================================================
-void drawInfoPage() {
-  display.clearDisplay();
-  
-  // Tampilkan Jam dan Tanggal (Otomatis Center)
-  drawTime();
-
-  // Tampilkan Suhu dan Kelembapan dari DHT22
-  char envBuffer[25];
-  snprintf(envBuffer, sizeof(envBuffer), "%.1fC  |  %.0f%%", temperature, humidity);
-  drawCenteredText(envBuffer, 40, 1);
-
-  // Navigasi bawah (Otomatis Center)
-  drawCenteredText("[Touch to Back]", 54, 1);
-
-  display.display();
-}
-
-void drawTime() {
-  struct tm timeinfo;
-
-  if (timeSynced && getLocalTime(&timeinfo)) {
-    char timeString[10];
-    strftime(timeString, sizeof(timeString), "%H:%M:%S", &timeinfo);
-    drawCenteredText(timeString, 4, 2);
-
-    char dateString[20];
-    strftime(dateString, sizeof(dateString), "%d/%m/%Y", &timeinfo);
-    drawCenteredText(dateString, 25, 1);
-  } else {
-    drawCenteredText("--:--:--", 4, 2);
-    drawCenteredText(wifiConnected ? "SYNC..." : "OFFLINE", 25, 1);
-  }
-}
-
-// ============================================================
-// SLEEP SYSTEM
-// ============================================================
-void drawFloatingZzz() {
-  unsigned long t = millis();
-  
-  for (int i = 0; i < 3; i++) {
-    float cycle = fmod((t / 2400.0) + zList[i].offset, 1.0);
-    
-    int startX = 96; 
-    int startY = 32;
-    int currX = startX + (int)(sin(cycle * 6.28) * 4.0) + (int)(cycle * 12.0);
-    int currY = startY - (int)(cycle * 26.0);
-    
-    if (cycle < 0.8) {
-      if (i == 0) {
-        display.setTextSize(1);
-      } else if (i == 1) {
-        display.setTextSize(cycle > 0.4 ? 2 : 1);
-      } else {
-        display.setTextSize(cycle > 0.3 ? 2 : 1);
-      }
-      
-      display.setCursor(currX, currY);
-      display.print("Z");
-    }
-  }
-}
-
-void enterSleep() {
-  if (currentState == STATE_SLEEP) return;
-
-  Serial.println("PIKO Entering Sleep Mode...");
-  currentState = STATE_SLEEP;
-  sleepStage = SLEEP_DROWSY;
-  sleepStart = millis();
-  wakingUp = false;
-  setMood(MOOD_SLEEPY);
-}
-
-void updateSleep() {
-  unsigned long elapsed = millis() - sleepStart;
-
-  if (!wakingUp) {
-    if (sleepStage == SLEEP_DROWSY) {
-      setMood(MOOD_SLEEPY);
-      if (elapsed > 1500) {
-        sleepStage = SLEEP_CLOSING;
-        sleepStart = millis();
-      }
-    } else if (sleepStage == SLEEP_CLOSING) {
-      leftEye.targetH = rightEye.targetH = 2;
-      if (elapsed > 800) {
-        sleepStage = SLEEPING;
-        sleepStart = millis();
-      }
-    } else if (sleepStage == SLEEPING) {
-      leftEye.targetH = rightEye.targetH = 2;
-    }
-  } 
-  else {
-    if (sleepStage == WAKE_OPENING) {
-      float progress = constrain(elapsed / 250.0, 0.0, 1.0);
-      leftEye.targetH = rightEye.targetH = 2.0 + (13.0 * progress);
-
-      if (elapsed > 250) {
-        sleepStage = WAKE_AWAKENING;
-        sleepStart = millis();
-      }
-    } else if (sleepStage == WAKE_AWAKENING) {
-      float progress = constrain(elapsed / 400.0, 0.0, 1.0);
-      leftEye.targetH = rightEye.targetH = 15.0 + (17.0 * progress);
-
-      if (elapsed > 400) {
-        wakingUp = false;
-        currentState = STATE_FACE;
-        setMood(MOOD_NORMAL);
-        setLook(LOOK_CENTER);
-        resetInteractionTimer();
-        Serial.println("PIKO Awake Completely!");
-      }
-    }
+void drawEye(int x, int y, int w, int h) {
+  if (h <= 3) {
+    display.drawFastHLine(
+      x - w / 2, y, w, SSD1306_WHITE
+    );
+    return;
   }
 
-  updateEyePhysics();
+  display.fillRoundRect(
+    x - w / 2, y - h / 2,
+    w, h, h / 2, SSD1306_WHITE
+  );
+
+  display.fillCircle(
+    x + lookX, y + lookY,
+    3, SSD1306_BLACK
+  );
 }
 
-void drawSleep() {
+void drawHeart(int x, int y) {
+  display.fillCircle(x - 4, y - 3, 5, SSD1306_WHITE);
+  display.fillCircle(x + 4, y - 3, 5, SSD1306_WHITE);
+
+  display.fillTriangle(
+    x - 9, y - 1,
+    x + 9, y - 1,
+    x, y + 10,
+    SSD1306_WHITE
+  );
+}
+
+void drawSpiral(int x, int y) {
+  display.drawCircle(x, y, 7, SSD1306_WHITE);
+  display.drawCircle(x, y, 4, SSD1306_WHITE);
+  display.drawPixel(x, y, SSD1306_WHITE);
+}
+
+void drawFace() {
   display.clearDisplay();
 
-  if (sleepStage == SLEEP_DROWSY || sleepStage == WAKE_OPENING || sleepStage == WAKE_AWAKENING) {
-    drawNormalEye(leftEye, true);
-    drawNormalEye(rightEye, false);
-    
-    if (sleepStage == WAKE_OPENING || sleepStage == WAKE_AWAKENING) {
-      drawMouth();
+  unsigned long now = millis();
+
+  int eyeY = 28 + (int)(2.0 * sin(now / 350.0));
+  int eyeW = 30;
+  int eyeH = 24;
+
+  if (mood == MARAH) eyeH = 18;
+  if (mood == TIDUR) eyeH = 3;
+
+  if (blinking && !fixedEyes()) {
+    unsigned long elapsed = now - blinkStart;
+
+    if (elapsed < 120) {
+      eyeH = map(elapsed, 0, 120, eyeH, 2);
+    } else if (elapsed < 240) {
+      eyeH = map(elapsed, 120, 240, 2, 24);
+    } else {
+      blinking = false;
+      scheduleBlink();
     }
-  } else {
-    float breath = (sin(millis() / 400.0) + 1.0) * 0.5;
-    int eyeOffsetY = (int)(breath * 1.5);
-    
-    display.fillRoundRect((int)leftEye.x, 31 + eyeOffsetY, 32, 2, 1, SH110X_WHITE);
-    display.fillRoundRect((int)rightEye.x, 31 + eyeOffsetY, 32, 2, 1, SH110X_WHITE);
   }
 
-  if (sleepStage == SLEEPING) {
-    drawFloatingZzz();
+  if (mood == CINTA) {
+    drawHeart(36, eyeY);
+    drawHeart(92, eyeY);
+  }
+  else if (mood == PUSING) {
+    int spin = (now / 80) % 8;
 
-    float breathPhase = millis() / 400.0;
-    int mouthWidth = 3 + (int)((sin(breathPhase) + 1.0) * 1.5);
-    display.drawLine(64 - mouthWidth, 50, 64 + mouthWidth, 50, SH110X_WHITE);
+    drawSpiral(36, eyeY);
+    drawSpiral(92, eyeY);
+
+    display.drawLine(
+      64, 5,
+      64 + (int)(8 * sin(spin)),
+      5 + (int)(4 * cos(spin)),
+      SSD1306_WHITE
+    );
+  }
+  else if (mood == KAGUM) {
+    display.drawCircle(36, eyeY, 13, SSD1306_WHITE);
+    display.drawCircle(92, eyeY, 13, SSD1306_WHITE);
+
+    display.fillCircle(
+      36 + lookX, eyeY + lookY, 4, SSD1306_WHITE
+    );
+    display.fillCircle(
+      92 + lookX, eyeY + lookY, 4, SSD1306_WHITE
+    );
+  }
+  else {
+    drawEye(36, eyeY, eyeW, eyeH);
+    drawEye(92, eyeY, eyeW, eyeH);
+
+    if (mood == MARAH) {
+      display.drawLine(20, 12, 48, 19, SSD1306_WHITE);
+      display.drawLine(80, 19, 108, 12, SSD1306_WHITE);
+    }
+  }
+
+  // Mulut
+  if (mood == CINTA) {
+    display.drawLine(58, 49, 64, 53, SSD1306_WHITE);
+    display.drawLine(64, 53, 70, 49, SSD1306_WHITE);
+  }
+  else if (mood == MARAH) {
+    display.drawLine(56, 51, 72, 51, SSD1306_WHITE);
+    display.drawLine(56, 51, 60, 47, SSD1306_WHITE);
+    display.drawLine(72, 51, 68, 47, SSD1306_WHITE);
+  }
+  else if (mood == TIDUR) {
+    display.drawFastHLine(58, 49, 12, SSD1306_WHITE);
+
+    display.setTextSize(1);
+    display.setCursor(103, 5);
+    display.print("Z");
+    display.setCursor(112, 1);
+    display.print("z");
+  }
+  else if (mood == KAGUM) {
+    display.drawCircle(64, 50, 4, SSD1306_WHITE);
+  }
+  else if (mood == PUSING) {
+    display.drawLine(57, 48, 71, 53, SSD1306_WHITE);
+    display.drawLine(57, 53, 71, 48, SSD1306_WHITE);
+  }
+  else {
+    display.drawLine(58, 49, 64, 52, SSD1306_WHITE);
+    display.drawLine(64, 52, 70, 49, SSD1306_WHITE);
   }
 
   display.display();
 }
 
-void wakeFromSleep() {
-  Serial.println("Waking up fast!");
-  wakingUp = true;
-  sleepStage = WAKE_OPENING;
-  sleepStart = millis();
+// =====================================
+// GAMBAR DINO DAN KAKTUS
+// =====================================
 
-  leftEye.targetW = rightEye.targetW = 32;
-  leftEye.targetH = rightEye.targetH = 2;
-  leftEye.x = leftEye.targetX = LEFT_EYE_BASE_X;
-  leftEye.y = leftEye.targetY = 16;
-  rightEye.x = rightEye.targetX = RIGHT_EYE_BASE_X;
-  rightEye.y = rightEye.targetY = 16;
-  leftEye.targetPupilX = rightEye.targetPupilX = 0;
-  leftEye.targetPupilY = rightEye.targetPupilY = 0;
+void drawDino() {
+  int x = dinoX;
+  int y = dinoY;
 
-  resetInteractionTimer();
+  display.fillRect(x + 4, y, 8, 6, SSD1306_WHITE);
+  display.fillRect(x, y + 5, 10, 6, SSD1306_WHITE);
+
+  display.drawPixel(x - 1, y + 7, SSD1306_WHITE);
+  display.drawPixel(x - 2, y + 6, SSD1306_WHITE);
+
+  display.drawPixel(x + 9, y + 2, SSD1306_BLACK);
+
+  if (!dinoJumping) {
+    if ((millis() / 120) % 2 == 0) {
+      display.drawLine(
+        x + 2, y + 10, x + 1, y + 12, SSD1306_WHITE
+      );
+      display.drawLine(
+        x + 7, y + 10, x + 9, y + 12, SSD1306_WHITE
+      );
+    } else {
+      display.drawLine(
+        x + 2, y + 10, x + 4, y + 12, SSD1306_WHITE
+      );
+      display.drawLine(
+        x + 7, y + 10, x + 6, y + 12, SSD1306_WHITE
+      );
+    }
+  } else {
+    display.drawLine(
+      x + 2, y + 10, x, y + 11, SSD1306_WHITE
+    );
+    display.drawLine(
+      x + 7, y + 10, x + 9, y + 11, SSD1306_WHITE
+    );
+  }
 }
 
-void resetInteractionTimer() {
-  lastInteraction = millis();
+void drawCactus(int x) {
+  display.fillRect(
+    x + 3, GROUND_Y - 12, 4, 12, SSD1306_WHITE
+  );
+
+  display.fillRect(
+    x, GROUND_Y - 8, 3, 5, SSD1306_WHITE
+  );
+  display.drawPixel(
+    x + 1, GROUND_Y - 9, SSD1306_WHITE
+  );
+
+  display.fillRect(
+    x + 7, GROUND_Y - 10, 3, 5, SSD1306_WHITE
+  );
+  display.drawPixel(
+    x + 8, GROUND_Y - 11, SSD1306_WHITE
+  );
+}
+
+void drawDinoGame() {
+  display.clearDisplay();
+
+  display.setTextSize(1);
+  display.setTextColor(SSD1306_WHITE);
+  display.setCursor(78, 0);
+  display.print("SKOR:");
+  display.print(gameScore);
+
+  display.drawFastHLine(
+    0, GROUND_Y, SCREEN_WIDTH, SSD1306_WHITE
+  );
+
+  for (int i = 0; i < 16; i++) {
+    int x = (i * 8 - groundOffset + 128) % 128;
+    display.drawPixel(x, GROUND_Y + 3, SSD1306_WHITE);
+  }
+
+  drawDino();
+  drawCactus(cactusX);
+
+  if (gameOver) {
+    display.fillRect(25, 17, 78, 23, SSD1306_BLACK);
+    display.drawRect(25, 17, 78, 23, SSD1306_WHITE);
+
+    display.setCursor(42, 21);
+    display.print("GAME OVER");
+
+    display.setCursor(31, 31);
+    display.print("Ketuk utk ulang");
+  }
+
+  display.display();
+}
+
+// =====================================
+// UPDATE ANIMASI MOCHI
+// =====================================
+
+void updateAnimation() {
+  unsigned long now = millis();
+
+  if (dizzyActive && now - dizzyStart >= 3000) {
+    dizzyActive = false;
+    setMood(savedMood);
+  }
+
+  if (!fixedEyes() && !blinking && now >= nextBlink) {
+    blinking = true;
+    blinkStart = now;
+  }
+
+  if (now >= nextLook) {
+    lookX = random(-4, 5);
+    lookY = random(-2, 3);
+    nextLook = now + random(700, 1800);
+  }
+}
+
+// =====================================
+// SETUP
+// =====================================
+
+void setup() {
+  pinMode(TOUCH_PIN, INPUT);
+  pinMode(BUZZER_PIN, OUTPUT);
+
+  noTone(BUZZER_PIN);
+
+  Wire.begin(OLED_SDA, OLED_SCL);
+
+  if (!display.begin(
+        SSD1306_SWITCHCAPVCC,
+        OLED_ADDR
+      )) {
+    while (true) {
+      delay(100);
+    }
+  }
+
+  display.clearDisplay();
+  display.setTextColor(SSD1306_WHITE);
+  display.display();
+
+  randomSeed(micros());
+
+  scheduleBlink();
+  nextLook = millis() + 500;
+
+  // Wi-Fi tidak langsung dinyalakan saat boot.
+  // Wi-Fi mulai terhubung ketika mode jam dibuka.
+}
+
+// =====================================
+// LOOP UTAMA
+// =====================================
+
+void loop() {
+  updateTouch();
+  updateSound();
+
+  if (clockMode) {
+    checkWiFi();
+
+    if (millis() - lastClockDraw >= 250) {
+      lastClockDraw = millis();
+      drawDigitalClock();
+    }
+
+    return;
+  }
+
+  updateAnimation();
+
+  if (gameActive) {
+    updateDinoGame();
+  }
+
+  unsigned long now = millis();
+
+  if (now - lastFrame >= FRAME_MS) {
+    lastFrame = now;
+
+    if (gameActive) {
+      drawDinoGame();
+    } else {
+      drawFace();
+    }
+  }
 }
