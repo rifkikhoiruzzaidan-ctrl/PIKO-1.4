@@ -10,10 +10,9 @@
 // =====================================
 
 const char* WIFI_SSID = "Opo";
-const char* WIFI_PASSWORD = "123456788";
+const char* WIFI_PASSWORD = "123456788"; // Isi password Wi-Fi baru
 
-// WIB = UTC+7
-const long GMT_OFFSET_SEC = 7 * 3600;
+const long GMT_OFFSET_SEC = 7L * 3600L; // WIB (UTC+7)
 const int DAYLIGHT_OFFSET_SEC = 0;
 
 bool clockMode = false;
@@ -35,17 +34,13 @@ unsigned long lastClockDraw = 0;
 #define SCREEN_HEIGHT 64
 #define OLED_ADDR 0x3C
 
-Adafruit_SSD1306 display(
-  SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, -1
-);
+Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, -1);
 
 // =====================================
 // MOOD MOCHI
 // =====================================
 
-enum Mood {
-  NORMAL, MARAH, KAGUM, CINTA, TIDUR, PUSING
-};
+enum Mood { NORMAL, MARAH, KAGUM, CINTA, TIDUR, PUSING };
 
 Mood mood = NORMAL;
 Mood savedMood = NORMAL;
@@ -80,11 +75,10 @@ unsigned long lastTapTime = 0;
 
 bool pressActive = false;
 bool holdTriggered = false;
-
 int tapCount = 0;
 
 // =====================================
-// SUARA
+// SUARA BUZZER
 // =====================================
 
 struct ToneStep {
@@ -93,13 +87,11 @@ struct ToneStep {
 };
 
 ToneStep normalSound[] = {
-  {480,75}, {620,90}, {760,110},
-  {0,45}, {850,160}
+  {480,75}, {620,90}, {760,110}, {0,45}, {850,160}
 };
 
 ToneStep angrySound[] = {
-  {260,130}, {0,35}, {220,160},
-  {0,35}, {190,220}
+  {260,130}, {0,35}, {220,160}, {0,35}, {190,220}
 };
 
 ToneStep amazedSound[] = {
@@ -107,18 +99,16 @@ ToneStep amazedSound[] = {
 };
 
 ToneStep loveSound[] = {
-  {520,120}, {660,160}, {780,200},
-  {700,140}, {880,260}
+  {520,120}, {660,160}, {780,200}, {700,140}, {880,260}
 };
 
 ToneStep sleepSound[] = {
-  {650,180}, {0,100}, {560,220},
-  {0,130}, {440,280}
+  {650,180}, {0,100}, {560,220}, {0,130}, {440,280}
 };
 
 ToneStep dizzySound[] = {
-  {850,70}, {540,70}, {1000,60},
-  {430,100}, {920,70}, {620,60}, {380,180}
+  {850,70}, {540,70}, {1000,60}, {430,100},
+  {920,70}, {620,60}, {380,180}
 };
 
 ToneStep jumpSound[] = {
@@ -136,7 +126,6 @@ ToneStep pointSound[] = {
 ToneStep *currentSound = nullptr;
 int soundLength = 0;
 int soundIndex = 0;
-
 bool soundPlaying = false;
 unsigned long soundStepStart = 0;
 
@@ -153,7 +142,7 @@ int dinoY = 43;
 int dinoVelocity = 0;
 
 int cactusX = 128;
-int cactusWidth = 8;
+const int cactusWidth = 10;
 
 unsigned long lastGameUpdate = 0;
 
@@ -171,9 +160,7 @@ const int DINO_HEIGHT = 12;
 // =====================================
 
 bool fixedEyes() {
-  return mood == KAGUM ||
-         mood == CINTA ||
-         mood == PUSING;
+  return mood == KAGUM || mood == CINTA || mood == PUSING;
 }
 
 void scheduleBlink() {
@@ -181,11 +168,10 @@ void scheduleBlink() {
 }
 
 void setMood(Mood newMood) {
-  bool wasFixed = fixedEyes();
   mood = newMood;
+  blinking = false;
 
-  if (wasFixed && !fixedEyes()) {
-    blinking = false;
+  if (!fixedEyes() && mood != TIDUR) {
     scheduleBlink();
   }
 }
@@ -195,13 +181,10 @@ void setMood(Mood newMood) {
 // =====================================
 
 void playCurrentTone() {
-  if (currentSound == nullptr) return;
+  if (currentSound == nullptr || soundIndex >= soundLength) return;
 
   if (currentSound[soundIndex].frequency > 0) {
-    tone(
-      BUZZER_PIN,
-      currentSound[soundIndex].frequency
-    );
+    tone(BUZZER_PIN, currentSound[soundIndex].frequency);
   } else {
     noTone(BUZZER_PIN);
   }
@@ -213,42 +196,39 @@ void startSound(ToneStep *sequence, int length) {
   currentSound = sequence;
   soundLength = length;
   soundIndex = 0;
-  soundPlaying = true;
+  soundPlaying = (length > 0);
   soundStepStart = millis();
 
-  playCurrentTone();
+  if (soundPlaying) playCurrentTone();
+}
+
+void stopSound() {
+  noTone(BUZZER_PIN);
+  soundPlaying = false;
+  currentSound = nullptr;
+  soundLength = 0;
+  soundIndex = 0;
 }
 
 void startMoodSound(Mood selectedMood) {
   switch (selectedMood) {
     case NORMAL:
-      startSound(normalSound,
-        sizeof(normalSound) / sizeof(normalSound[0]));
+      startSound(normalSound, sizeof(normalSound) / sizeof(normalSound[0]));
       break;
-
     case MARAH:
-      startSound(angrySound,
-        sizeof(angrySound) / sizeof(angrySound[0]));
+      startSound(angrySound, sizeof(angrySound) / sizeof(angrySound[0]));
       break;
-
     case KAGUM:
-      startSound(amazedSound,
-        sizeof(amazedSound) / sizeof(amazedSound[0]));
+      startSound(amazedSound, sizeof(amazedSound) / sizeof(amazedSound[0]));
       break;
-
     case CINTA:
-      startSound(loveSound,
-        sizeof(loveSound) / sizeof(loveSound[0]));
+      startSound(loveSound, sizeof(loveSound) / sizeof(loveSound[0]));
       break;
-
     case TIDUR:
-      startSound(sleepSound,
-        sizeof(sleepSound) / sizeof(sleepSound[0]));
+      startSound(sleepSound, sizeof(sleepSound) / sizeof(sleepSound[0]));
       break;
-
     case PUSING:
-      startSound(dizzySound,
-        sizeof(dizzySound) / sizeof(dizzySound[0]));
+      startSound(dizzySound, sizeof(dizzySound) / sizeof(dizzySound[0]));
       break;
   }
 }
@@ -258,16 +238,12 @@ void updateSound() {
 
   unsigned long now = millis();
 
-  if (now - soundStepStart >=
-      currentSound[soundIndex].duration) {
-
+  if (now - soundStepStart >= currentSound[soundIndex].duration) {
     soundIndex++;
     soundStepStart = now;
 
     if (soundIndex >= soundLength) {
-      noTone(BUZZER_PIN);
-      soundPlaying = false;
-      currentSound = nullptr;
+      stopSound();
       return;
     }
 
@@ -283,28 +259,28 @@ void startWiFiClock() {
   if (wifiStarted) return;
 
   wifiStarted = true;
-
   WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
 
-  // Pengaturan waktu Indonesia Barat
   configTime(
     GMT_OFFSET_SEC,
     DAYLIGHT_OFFSET_SEC,
     "pool.ntp.org",
     "time.google.com"
   );
+
+  lastWiFiCheck = millis();
 }
 
 void checkWiFi() {
   unsigned long now = millis();
 
-  if (now - lastWiFiCheck < 10000) return;
+  if (now - lastWiFiCheck < 15000) return;
   lastWiFiCheck = now;
 
   if (WiFi.status() != WL_CONNECTED) {
-    WiFi.disconnect();
-    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+    WiFi.reconnect();
   }
 }
 
@@ -318,10 +294,7 @@ void enterClockMode() {
   pressActive = false;
   holdTriggered = true;
 
-  noTone(BUZZER_PIN);
-  soundPlaying = false;
-  currentSound = nullptr;
-
+  stopSound();
   startWiFiClock();
 }
 
@@ -332,61 +305,53 @@ void exitClockMode() {
 
   tapCount = 0;
   pressActive = false;
+  holdTriggered = false;
 
-  noTone(BUZZER_PIN);
-  soundPlaying = false;
-  currentSound = nullptr;
-
+  stopSound();
   scheduleBlink();
 }
 
 // =====================================
 // GAMBAR JAM DIGITAL
+// Menggunakan snprintf, bukan strftime,
+// agar lebih kompatibel dengan ArduinoDroid.
 // =====================================
 
 void drawDigitalClock() {
   display.clearDisplay();
   display.setTextColor(SSD1306_WHITE);
 
-  // Judul
   display.setTextSize(1);
   display.setCursor(0, 0);
   display.print("MOCHI CLOCK");
 
-  display.setCursor(91, 0);
-  if (WiFi.status() == WL_CONNECTED) {
-    display.print("WiFi OK");
-  } else {
-    display.print("Offline");
-  }
+  display.setCursor(87, 0);
+  display.print(WiFi.status() == WL_CONNECTED ? "WiFi OK" : "Offline");
 
   display.drawFastHLine(0, 11, 128, SSD1306_WHITE);
 
-  struct tm timeInfo;
+  struct tm timeInfo = {};
 
   if (getLocalTime(&timeInfo, 20)) {
-    // Jam dan menit besar
     char timeString[9];
 
-    strftime(
-      timeString,
-      sizeof(timeString),
-      "%H:%M:%S",
-      &timeInfo
+    snprintf(
+      timeString, sizeof(timeString),
+      "%02d:%02d:%02d",
+      timeInfo.tm_hour, timeInfo.tm_min, timeInfo.tm_sec
     );
 
     display.setTextSize(2);
     display.setCursor(15, 20);
     display.print(timeString);
 
-    // Tanggal
     char dateString[24];
 
-    strftime(
-      dateString,
-      sizeof(dateString),
-      "%d/%m/%Y",
-      &timeInfo
+    snprintf(
+      dateString, sizeof(dateString),
+      "%02d/%02d/%04d",
+      timeInfo.tm_mday, timeInfo.tm_mon + 1,
+      timeInfo.tm_year + 1900
     );
 
     display.setTextSize(1);
@@ -394,18 +359,17 @@ void drawDigitalClock() {
     display.print(dateString);
 
     display.setCursor(43, 55);
-    display.print("WIB  UTC+7");
+    display.print("WIB UTC+7");
   } else {
     display.setTextSize(1);
     display.setCursor(8, 23);
     display.print("Menunggu waktu NTP...");
 
     display.setCursor(8, 38);
-    if (WiFi.status() == WL_CONNECTED) {
-      display.print("WiFi tersambung");
-    } else {
-      display.print("Periksa WiFi");
-    }
+    display.print(
+      WiFi.status() == WL_CONNECTED ?
+      "WiFi tersambung" : "Periksa WiFi"
+    );
   }
 
   display.display();
@@ -423,63 +387,46 @@ void startDinoGame() {
   dinoX = 18;
   dinoY = DINO_GROUND_Y;
   dinoVelocity = 0;
-
   cactusX = 128;
+
   gameScore = 0;
   gameSpeed = 3;
   groundOffset = 0;
 
   tapCount = 0;
   pressActive = false;
-
   lastGameUpdate = millis();
 
-  noTone(BUZZER_PIN);
-  soundPlaying = false;
-  currentSound = nullptr;
-
-  startSound(
-    jumpSound,
-    sizeof(jumpSound) / sizeof(jumpSound[0])
-  );
+  stopSound();
+  startSound(jumpSound, sizeof(jumpSound) / sizeof(jumpSound[0]));
 }
 
 void dinoJump() {
-  if (!gameActive || gameOver) return;
+  if (!gameActive || gameOver || dinoJumping) return;
 
-  if (!dinoJumping) {
-    dinoJumping = true;
-    dinoVelocity = -8;
+  dinoJumping = true;
+  dinoVelocity = -8;
 
-    startSound(
-      jumpSound,
-      sizeof(jumpSound) / sizeof(jumpSound[0])
-    );
-  }
+  startSound(jumpSound, sizeof(jumpSound) / sizeof(jumpSound[0]));
 }
 
 void endDinoGame() {
   gameOver = true;
   dinoJumping = false;
 
-  startSound(
-    crashSound,
-    sizeof(crashSound) / sizeof(crashSound[0])
-  );
+  startSound(crashSound, sizeof(crashSound) / sizeof(crashSound[0]));
 }
 
 void updateDinoGame() {
   if (!gameActive || gameOver) return;
 
   unsigned long now = millis();
-
   if (now - lastGameUpdate < 35) return;
   lastGameUpdate = now;
 
-  // Lompatan dan gravitasi
   if (dinoJumping) {
     dinoY += dinoVelocity;
-    dinoVelocity += 1;
+    dinoVelocity++;
 
     if (dinoY >= DINO_GROUND_Y) {
       dinoY = DINO_GROUND_Y;
@@ -491,20 +438,15 @@ void updateDinoGame() {
   cactusX -= gameSpeed;
   groundOffset = (groundOffset + gameSpeed) % 8;
 
-  // Skor saat melewati kaktus
   if (cactusX + cactusWidth < dinoX &&
       cactusX + cactusWidth >= dinoX - gameSpeed) {
-
     gameScore++;
 
     if (gameScore % 5 == 0 && gameSpeed < 7) {
       gameSpeed++;
     }
 
-    startSound(
-      pointSound,
-      sizeof(pointSound) / sizeof(pointSound[0])
-    );
+    startSound(pointSound, sizeof(pointSound) / sizeof(pointSound[0]));
   }
 
   if (cactusX < -cactusWidth) {
@@ -531,11 +473,10 @@ void handleTap(int count) {
   if (clockMode || gameActive) return;
 
   if (count == 1) {
-    if (!fixedEyes()) {
+    if (!fixedEyes() && mood != TIDUR) {
       blinking = true;
       blinkStart = millis();
     }
-
     startMoodSound(mood);
   }
   else if (count == 2) {
@@ -544,19 +485,15 @@ void handleTap(int count) {
       case PUSING:
         setMood(MARAH);
         break;
-
       case MARAH:
         setMood(KAGUM);
         break;
-
       case KAGUM:
         setMood(CINTA);
         break;
-
       case CINTA:
         setMood(TIDUR);
         break;
-
       case TIDUR:
         setMood(NORMAL);
         break;
@@ -582,44 +519,38 @@ void handleTap(int count) {
 
 // =====================================
 // SENSOR SENTUH
-// Tahan 8 detik: masuk jam
-// Jam: 3 ketukan untuk kembali ke Mochi
+// Tahan 8 detik = jam digital
+// 3 ketukan saat jam = kembali ke Mochi
 // =====================================
 
 void updateTouch() {
   unsigned long now = millis();
   int reading = digitalRead(TOUCH_PIN);
 
-  // Debounce
   if (reading != touchReading) {
     touchReading = reading;
     debounceStart = now;
   }
 
-  if (now - debounceStart < DEBOUNCE_MS) {
-    return;
-  }
+  if (now - debounceStart < DEBOUNCE_MS) return;
 
-  // Sensor baru ditekan
+  // Sensor mulai ditekan
   if (reading == HIGH && lastTouch == LOW) {
     lastTouch = HIGH;
-
     pressActive = true;
     pressStart = now;
     holdTriggered = false;
 
-    // Dino langsung lompat saat sentuhan
     if (gameActive && !gameOver) {
       dinoJump();
     }
   }
 
-  // Jika masih ditahan selama 8 detik
+  // Tahan sensor selama 8 detik untuk masuk mode jam
   if (reading == HIGH &&
       pressActive &&
       !holdTriggered &&
       now - pressStart >= CLOCK_HOLD_MS) {
-
     holdTriggered = true;
     enterClockMode();
     return;
@@ -633,23 +564,19 @@ void updateTouch() {
       unsigned long heldTime = now - pressStart;
       pressActive = false;
 
-      // Tahanan yang memicu mode jam bukan ketukan
       if (holdTriggered || heldTime >= CLOCK_HOLD_MS) {
         holdTriggered = false;
         return;
       }
 
-      // Jam digital: hitung ketukan pendek
       if (clockMode) {
         tapCount++;
         lastTapTime = now;
       }
-      // Game Over: sentuhan pendek mengulang game
       else if (gameActive && gameOver) {
         startDinoGame();
         return;
       }
-      // Wajah Mochi: hitung ketukan biasa
       else if (!gameActive) {
         tapCount++;
         lastTapTime = now;
@@ -657,11 +584,10 @@ void updateTouch() {
     }
   }
 
-  // Mode jam: 3 ketukan untuk kembali ke Mochi
+  // Keluar dari mode jam setelah 3 ketukan
   if (clockMode &&
       tapCount > 0 &&
       now - lastTapTime >= TAP_WINDOW_MS) {
-
     int count = tapCount;
     tapCount = 0;
 
@@ -671,40 +597,32 @@ void updateTouch() {
     return;
   }
 
-  // Mode wajah Mochi
+  // Proses ketukan pada wajah Mochi
   if (!clockMode &&
       !gameActive &&
       tapCount > 0 &&
       now - lastTapTime >= TAP_WINDOW_MS) {
-
     int count = tapCount;
     tapCount = 0;
-
     handleTap(count);
   }
 }
 
 // =====================================
-// GAMBAR WAJAH MOCHI
+// GAMBAR MATA, HATI, DAN SPIRAL
 // =====================================
 
 void drawEye(int x, int y, int w, int h) {
   if (h <= 3) {
-    display.drawFastHLine(
-      x - w / 2, y, w, SSD1306_WHITE
-    );
+    display.drawFastHLine(x - w / 2, y, w, SSD1306_WHITE);
     return;
   }
 
   display.fillRoundRect(
-    x - w / 2, y - h / 2,
-    w, h, h / 2, SSD1306_WHITE
+    x - w / 2, y - h / 2, w, h, h / 2, SSD1306_WHITE
   );
 
-  display.fillCircle(
-    x + lookX, y + lookY,
-    3, SSD1306_BLACK
-  );
+  display.fillCircle(x + lookX, y + lookY, 3, SSD1306_BLACK);
 }
 
 void drawHeart(int x, int y) {
@@ -712,10 +630,7 @@ void drawHeart(int x, int y) {
   display.fillCircle(x + 4, y - 3, 5, SSD1306_WHITE);
 
   display.fillTriangle(
-    x - 9, y - 1,
-    x + 9, y - 1,
-    x, y + 10,
-    SSD1306_WHITE
+    x - 9, y - 1, x + 9, y - 1, x, y + 10, SSD1306_WHITE
   );
 }
 
@@ -725,25 +640,27 @@ void drawSpiral(int x, int y) {
   display.drawPixel(x, y, SSD1306_WHITE);
 }
 
+// =====================================
+// GAMBAR WAJAH MOCHI
+// =====================================
+
 void drawFace() {
   display.clearDisplay();
 
   unsigned long now = millis();
-
   int eyeY = 28 + (int)(2.0 * sin(now / 350.0));
+
   int eyeW = 30;
-  int eyeH = 24;
+  int baseEyeH = (mood == MARAH) ? 18 : 24;
+  int eyeH = (mood == TIDUR) ? 3 : baseEyeH;
 
-  if (mood == MARAH) eyeH = 18;
-  if (mood == TIDUR) eyeH = 3;
-
-  if (blinking && !fixedEyes()) {
+  if (blinking && !fixedEyes() && mood != TIDUR) {
     unsigned long elapsed = now - blinkStart;
 
     if (elapsed < 120) {
-      eyeH = map(elapsed, 0, 120, eyeH, 2);
+      eyeH = map(elapsed, 0, 120, baseEyeH, 2);
     } else if (elapsed < 240) {
-      eyeH = map(elapsed, 120, 240, 2, 24);
+      eyeH = map(elapsed, 120, 240, 2, baseEyeH);
     } else {
       blinking = false;
       scheduleBlink();
@@ -756,7 +673,6 @@ void drawFace() {
   }
   else if (mood == PUSING) {
     int spin = (now / 80) % 8;
-
     drawSpiral(36, eyeY);
     drawSpiral(92, eyeY);
 
@@ -771,12 +687,8 @@ void drawFace() {
     display.drawCircle(36, eyeY, 13, SSD1306_WHITE);
     display.drawCircle(92, eyeY, 13, SSD1306_WHITE);
 
-    display.fillCircle(
-      36 + lookX, eyeY + lookY, 4, SSD1306_WHITE
-    );
-    display.fillCircle(
-      92 + lookX, eyeY + lookY, 4, SSD1306_WHITE
-    );
+    display.fillCircle(36 + lookX, eyeY + lookY, 4, SSD1306_WHITE);
+    display.fillCircle(92 + lookX, eyeY + lookY, 4, SSD1306_WHITE);
   }
   else {
     drawEye(36, eyeY, eyeW, eyeH);
@@ -800,7 +712,6 @@ void drawFace() {
   }
   else if (mood == TIDUR) {
     display.drawFastHLine(58, 49, 12, SSD1306_WHITE);
-
     display.setTextSize(1);
     display.setCursor(103, 5);
     display.print("Z");
@@ -832,56 +743,30 @@ void drawDino() {
 
   display.fillRect(x + 4, y, 8, 6, SSD1306_WHITE);
   display.fillRect(x, y + 5, 10, 6, SSD1306_WHITE);
-
   display.drawPixel(x - 1, y + 7, SSD1306_WHITE);
   display.drawPixel(x - 2, y + 6, SSD1306_WHITE);
-
   display.drawPixel(x + 9, y + 2, SSD1306_BLACK);
 
   if (!dinoJumping) {
     if ((millis() / 120) % 2 == 0) {
-      display.drawLine(
-        x + 2, y + 10, x + 1, y + 12, SSD1306_WHITE
-      );
-      display.drawLine(
-        x + 7, y + 10, x + 9, y + 12, SSD1306_WHITE
-      );
+      display.drawLine(x + 2, y + 10, x + 1, y + 12, SSD1306_WHITE);
+      display.drawLine(x + 7, y + 10, x + 9, y + 12, SSD1306_WHITE);
     } else {
-      display.drawLine(
-        x + 2, y + 10, x + 4, y + 12, SSD1306_WHITE
-      );
-      display.drawLine(
-        x + 7, y + 10, x + 6, y + 12, SSD1306_WHITE
-      );
+      display.drawLine(x + 2, y + 10, x + 4, y + 12, SSD1306_WHITE);
+      display.drawLine(x + 7, y + 10, x + 6, y + 12, SSD1306_WHITE);
     }
   } else {
-    display.drawLine(
-      x + 2, y + 10, x, y + 11, SSD1306_WHITE
-    );
-    display.drawLine(
-      x + 7, y + 10, x + 9, y + 11, SSD1306_WHITE
-    );
+    display.drawLine(x + 2, y + 10, x, y + 11, SSD1306_WHITE);
+    display.drawLine(x + 7, y + 10, x + 9, y + 11, SSD1306_WHITE);
   }
 }
 
 void drawCactus(int x) {
-  display.fillRect(
-    x + 3, GROUND_Y - 12, 4, 12, SSD1306_WHITE
-  );
-
-  display.fillRect(
-    x, GROUND_Y - 8, 3, 5, SSD1306_WHITE
-  );
-  display.drawPixel(
-    x + 1, GROUND_Y - 9, SSD1306_WHITE
-  );
-
-  display.fillRect(
-    x + 7, GROUND_Y - 10, 3, 5, SSD1306_WHITE
-  );
-  display.drawPixel(
-    x + 8, GROUND_Y - 11, SSD1306_WHITE
-  );
+  display.fillRect(x + 3, GROUND_Y - 12, 4, 12, SSD1306_WHITE);
+  display.fillRect(x, GROUND_Y - 8, 3, 5, SSD1306_WHITE);
+  display.drawPixel(x + 1, GROUND_Y - 9, SSD1306_WHITE);
+  display.fillRect(x + 7, GROUND_Y - 10, 3, 5, SSD1306_WHITE);
+  display.drawPixel(x + 8, GROUND_Y - 11, SSD1306_WHITE);
 }
 
 void drawDinoGame() {
@@ -893,9 +778,7 @@ void drawDinoGame() {
   display.print("SKOR:");
   display.print(gameScore);
 
-  display.drawFastHLine(
-    0, GROUND_Y, SCREEN_WIDTH, SSD1306_WHITE
-  );
+  display.drawFastHLine(0, GROUND_Y, SCREEN_WIDTH, SSD1306_WHITE);
 
   for (int i = 0; i < 16; i++) {
     int x = (i * 8 - groundOffset + 128) % 128;
@@ -931,7 +814,10 @@ void updateAnimation() {
     setMood(savedMood);
   }
 
-  if (!fixedEyes() && !blinking && now >= nextBlink) {
+  if (!fixedEyes() &&
+      mood != TIDUR &&
+      !blinking &&
+      now >= nextBlink) {
     blinking = true;
     blinkStart = now;
   }
@@ -955,10 +841,7 @@ void setup() {
 
   Wire.begin(OLED_SDA, OLED_SCL);
 
-  if (!display.begin(
-        SSD1306_SWITCHCAPVCC,
-        OLED_ADDR
-      )) {
+  if (!display.begin(SSD1306_SWITCHCAPVCC, OLED_ADDR)) {
     while (true) {
       delay(100);
     }
@@ -973,8 +856,7 @@ void setup() {
   scheduleBlink();
   nextLook = millis() + 500;
 
-  // Wi-Fi tidak langsung dinyalakan saat boot.
-  // Wi-Fi mulai terhubung ketika mode jam dibuka.
+  // Wi-Fi baru dinyalakan saat mode jam dibuka.
 }
 
 // =====================================
